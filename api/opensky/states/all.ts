@@ -60,7 +60,7 @@ export default async function handler(req: Request) {
         message: 'The API took too long to respond. Try again shortly.'
       }), { status: 504, headers: { ...CORS, 'Content-Type': 'application/json' } });
     }
-    return new Response(JSON.stringify({ error: 'Proxy error', message: String(error.message || error) }), {
+    return new Response(JSON.stringify({ error: 'Proxy error', message: String(error.message || error), name: error.name, stack: String(error.stack || '').slice(0, 600) }), {
       status: 500,
       headers: { ...CORS, 'Content-Type': 'application/json' }
     });

@@ -38,6 +38,10 @@ export interface FlightData {
   states: any[][];
 }
 
+// OpenSky drops requests from Vercel's network entirely, so the states call goes
+// through a plain Caddy relay on the user's own server, which answers in ~0.2 s.
+const STATES_URL = 'https://airflight-opensky.89.167.14.156.sslip.io/api/states/all';
+
 export async function fetchBrazilFlights(): Promise<FlightData> {
   const params = new URLSearchParams({
     lamin: BRAZIL_BOUNDS.lamin.toString(),
@@ -46,7 +50,7 @@ export async function fetchBrazilFlights(): Promise<FlightData> {
     lomax: BRAZIL_BOUNDS.lomax.toString()
   });
 
-  const url = `/api/opensky/states/all?${params.toString()}`;
+  const url = `${STATES_URL}?${params.toString()}`;
 
   const request = (token: string) => fetch(url, {
     headers: {

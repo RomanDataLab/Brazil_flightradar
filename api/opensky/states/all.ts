@@ -17,6 +17,20 @@ export default async function handler(req: Request) {
   const incoming = new URL(req.url);
   const query = incoming.search || '';
 
+  if (incoming.searchParams.get('debug')) {
+    const out: Record<string, string> = {};
+    for (const u of ['https://api.github.com/zen', 'https://httpbin.org/get', 'https://opensky-network.org/', 'https://opensky-network.org/api/states/all?lamin=4&lomin=-60&lamax=5&lomax=-59']) {
+      try {
+        const r = await fetch(u, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+        const body = await r.text().catch(() => '');
+        out[u] = `HTTP ${r.status} ct=${r.headers.get('content-type') || '-'} head=${body.slice(0, 60).replace(/\s+/g, ' ')}`;
+      } catch (e: any) {
+        out[u] = `ERR ${e.name || '?'}: ${String(e.message || e).slice(0, 120)}`;
+      }
+    }
+    return new Response(JSON.stringify(out, null, 2), { headers: { ...CORS, 'Content-Type': 'application/json' } });
+  }
+
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
     // OpenSky only accepts OAuth2 bearer tokens since 2026-03-18. The browser

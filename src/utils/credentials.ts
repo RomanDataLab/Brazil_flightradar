@@ -1,12 +1,18 @@
 // OpenSky switched to OAuth2 client-credentials on 2026-03-18; Basic auth with
 // username/password is rejected. The client secret is held in memory only and
 // exchanged for a 30-minute access token when needed.
-// /api/auth-token is the Vercel function in api/auth-token.ts, and a vite
-// proxy rule in dev — same path in both environments.
+// Keycloak allows the deployed origins but answers 403 "Invalid origin" for
+// localhost, so dev keeps the vite proxy rule in vite.config.js and prod calls
+// the auth server directly.
 
-const TOKEN_URL = '/api/auth-token';
+const KEYCLOAK_TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
 const CREDENTIAL_TTL_MS = 24 * 60 * 60 * 1000;
 const TOKEN_REFRESH_MARGIN_MS = 30 * 1000;
+
+function tokenEndpoint(): string {
+  const host = typeof location === 'undefined' ? '' : location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '' ? '/api/auth-token' : KEYCLOAK_TOKEN_URL;
+}
 
 export interface OpenSkyClientCredentials {
   clientId: string;
@@ -85,13 +91,13 @@ export async function getAccessToken(force = false): Promise<string> {
 
   let response: Response;
   try {
-    response = await fetch(TOKEN_URL, {
+    response = await fetch(tokenEndpoint(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body
     });
   } catch {
-    throw new Error('Could not reach the token endpoint (/api/auth-token).');
+    throw new Error('Could not reach the OpenSky auth server — check your connection and try again.');
   }
 
   const payload = await response.json().catch(() => null) as { access_token?: string; expires_in?: number; error?: string; error_description?: string } | null;
@@ -99,7 +105,10 @@ export async function getAccessToken(force = false): Promise<string> {
   if (!response.ok || !payload?.access_token) {
     accessToken = null;
     const reason = payload?.error_description || payload?.error || `HTTP ${response.status}`;
-    throw new Error(`OpenSky rejected these credentials: ${reason}`);
+    // A 5xx here is our proxy or the auth server failing, not a bad client file.
+    throw new Error(response.status >= 500
+      ? `The OpenSky auth server failed: ${reason}`
+      : `OpenSky rejected these credentials: ${reason}`);
   }
 
   const expiresIn = Number(payload.expires_in) || 1800;

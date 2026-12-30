@@ -1,6 +1,8 @@
 // OpenSky Network API integration
 // Based on: https://openskynetwork.github.io/opensky-api/rest.html
 
+import { getAccessToken, invalidateAccessToken } from '../utils/credentials';
+
 // Brazil bounding box (approximate)
 // lat: -33.75 to 5.27, lon: -73.99 to -32.43
 export const BRAZIL_BOUNDS = {
@@ -36,9 +38,7 @@ export interface FlightData {
   states: any[][];
 }
 
-export async function fetchBrazilFlights(
-  authHeader: string | null
-): Promise<FlightData> {
+export async function fetchBrazilFlights(): Promise<FlightData> {
   const params = new URLSearchParams({
     lamin: BRAZIL_BOUNDS.lamin.toString(),
     lomin: BRAZIL_BOUNDS.lomin.toString(),
@@ -47,16 +47,21 @@ export async function fetchBrazilFlights(
   });
 
   const url = `/api/opensky/states/all?${params.toString()}`;
-  
-  const headers: HeadersInit = {
-    'Accept': 'application/json'
-  };
-  
-  if (authHeader) {
-    headers['Authorization'] = authHeader;
-  }
 
-  const response = await fetch(url, { headers });
+  const request = (token: string) => fetch(url, {
+    headers: {
+      'Accept': 'application/json',
+      'Authorization': `Bearer ${token}`
+    }
+  });
+
+  let response = await request(await getAccessToken());
+
+  // OpenSky reports 401 once a token expires, even when it is well formed.
+  if (response.status === 401) {
+    invalidateAccessToken();
+    response = await request(await getAccessToken(true));
+  }
 
   if (!response.ok) {
     // Try to read error detail from proxy

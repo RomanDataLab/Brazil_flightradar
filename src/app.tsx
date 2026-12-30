@@ -1,9 +1,10 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, type ChangeEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import DeckGL from '@deck.gl/react';
-import { IconLayer } from '@deck.gl/layers';
+import { IconLayer, PathLayer } from '@deck.gl/layers';
 import { Map } from 'react-map-gl/maplibre';
-import { setCredentials, hasCredentials, getAuthHeader, clearCredentials } from './utils/credentials';
+import { parseCredentialsFile, setCredentials, clearCredentials, hasCredentials, getAccessToken } from './utils/credentials';
+import { recordFixes, getTrackSegments, TrackSegment } from './utils/tracks';
 import { fetchBrazilFlights, DATA_INDEX } from './api/opensky';
 import { saveFlightData, loadFlightData, loadFlightDataEmergency, recordApiFailure, loadStaticFlightData, loadFlightDataFromVercel, isRateLimited, getCacheAge } from './utils/storage';
 import { fetchAirports, Airport } from './utils/airports';
@@ -38,10 +39,37 @@ interface AircraftData {
   velocity: number | null;
 }
 
-// --- API Key Modal ---
-function ApiKeyModal({ onSubmit, onSkip }: { onSubmit: (u: string, p: string) => void; onSkip: () => void }) {
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+// OpenSky reports the observation instant, which is what track timestamps need
+function payloadTime(data: { time: number }): number {
+  return data.time > 0 ? data.time * 1000 : Date.now();
+}
+
+// --- Credentials file modal ---
+function CredentialsModal({ onLoaded, onCachedOnly }: { onLoaded: () => void; onCachedOnly: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [fileName, setFileName] = useState('');
+  const [problem, setProblem] = useState('');
+
+  const handleFile = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setFileName(file.name);
+    setProblem('');
+    setBusy(true);
+    try {
+      setCredentials(parseCredentialsFile(await file.text()));
+      await getAccessToken(true);
+      onLoaded();
+    } catch (err: any) {
+      clearCredentials();
+      setProblem(err?.message || 'This file could not be used.');
+      setFileName('');
+    } finally {
+      setBusy(false);
+    }
+  }, [onLoaded]);
 
   return (
     <div style={{
@@ -53,76 +81,60 @@ function ApiKeyModal({ onSubmit, onSkip }: { onSubmit: (u: string, p: string) =>
         background: '#1a1a2e', borderRadius: 8, padding: 32,
         maxWidth: 420, width: '90%', color: '#fff', fontFamily: 'monospace'
       }}>
-        <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>OpenSky API Credentials</h2>
+        <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>OpenSky credentials file</h2>
         <p style={{ fontSize: 13, opacity: 0.7, margin: '0 0 20px' }}>
-          Enter your OpenSky Network credentials for higher API rate limits.
-          Without credentials, you get ~400 requests/day (anonymous).
-          With credentials, you get significantly more.
+          OpenSky now uses OAuth2 API clients. Select the <code>credentials.json</code> you downloaded from
+          OpenSky &rarr; My account &rarr; API clients. It is read in your browser and sent only to
+          the OpenSky auth server; it is never stored or uploaded here.
         </p>
-        <div style={{ marginBottom: 12 }}>
-          <label style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>Username</label>
+        <label style={{
+          position: 'relative', display: 'block', padding: '10px 16px', borderRadius: 4,
+          textAlign: 'center', background: busy ? '#333' : '#4CAF50', color: '#fff',
+          cursor: busy ? 'default' : 'pointer', fontSize: 14, fontWeight: 'bold'
+        }}>
+          {busy ? `Checking ${fileName}…` : 'Select credentials file'}
           <input
-            type="text" value={username}
-            onChange={e => setUsername(e.target.value)}
-            placeholder="OpenSky username"
+            type="file" accept="application/json,.json"
+            onChange={handleFile} disabled={busy}
             style={{
-              width: '100%', padding: '8px 12px', borderRadius: 4,
-              border: '1px solid #444', background: '#0d0d1a', color: '#fff',
-              fontFamily: 'monospace', fontSize: 14, boxSizing: 'border-box'
+              position: 'absolute', inset: 0, width: '100%', height: '100%',
+              opacity: 0, cursor: busy ? 'default' : 'pointer'
             }}
           />
-        </div>
-        <div style={{ marginBottom: 20 }}>
-          <label style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>Password</label>
-          <input
-            type="password" value={password}
-            onChange={e => setPassword(e.target.value)}
-            placeholder="OpenSky password"
-            onKeyDown={e => { if (e.key === 'Enter' && username && password) onSubmit(username, password); }}
-            style={{
-              width: '100%', padding: '8px 12px', borderRadius: 4,
-              border: '1px solid #444', background: '#0d0d1a', color: '#fff',
-              fontFamily: 'monospace', fontSize: 14, boxSizing: 'border-box'
-            }}
-          />
-        </div>
-        <div style={{ display: 'flex', gap: 12 }}>
-          <button
-            onClick={() => { if (username && password) onSubmit(username, password); }}
-            disabled={!username || !password}
-            style={{
-              flex: 1, padding: '10px 16px', borderRadius: 4, border: 'none',
-              background: username && password ? '#4CAF50' : '#333',
-              color: '#fff', cursor: username && password ? 'pointer' : 'not-allowed',
-              fontFamily: 'monospace', fontSize: 14, fontWeight: 'bold'
-            }}
-          >
-            Connect
-          </button>
-          <button
-            onClick={onSkip}
-            style={{
-              flex: 1, padding: '10px 16px', borderRadius: 4,
-              border: '1px solid #555', background: 'transparent',
-              color: '#aaa', cursor: 'pointer', fontFamily: 'monospace', fontSize: 14
-            }}
-          >
-            Skip (use cached)
-          </button>
-        </div>
-        <p style={{ fontSize: 11, opacity: 0.5, margin: '16px 0 0', textAlign: 'center' }}>
-          Credentials are only sent to the server proxy — never exposed in client code.
-        </p>
-        <p style={{ fontSize: 12, opacity: 0.7, margin: '12px 0 0', textAlign: 'center' }}>
-          Don't have an account?{' '}
+        </label>
+        {fileName && !busy && !problem && (
+          <p style={{ fontSize: 12, margin: '12px 0 0', color: '#4CAF50' }}>
+            {fileName} — token accepted, starting radar…
+          </p>
+        )}
+        {problem && (
+          <p style={{
+            fontSize: 12, margin: '12px 0 0', padding: 8, borderRadius: 4,
+            background: 'rgba(200, 60, 60, 0.2)', color: '#ff9a9a', wordBreak: 'break-word'
+          }}>
+            {problem}
+          </p>
+        )}
+        <p style={{ fontSize: 12, opacity: 0.7, margin: '16px 0 0', textAlign: 'center' }}>
+          No file yet?{' '}
           <a
-            href="https://opensky-network.org/index.php/login"
+            href="https://opensky-network.org/my-opensky/account"
             target="_blank"
             rel="noopener noreferrer"
             style={{ color: '#4CAF50', textDecoration: 'underline' }}
           >
-            Register for free at OpenSky Network
+            Create an API client at OpenSky
           </a>
+          {' '}·{' '}
+          <button
+            onClick={onCachedOnly}
+            style={{
+              background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+              color: '#aaa', fontFamily: 'monospace', fontSize: 12, textDecoration: 'underline'
+            }}
+          >
+            Continue with cached data
+          </button>
         </p>
       </div>
     </div>
@@ -137,60 +149,51 @@ function App() {
   const [cacheStatus, setCacheStatus] = useState<string>('');
   const [airports, setAirports] = useState<Airport[]>([]);
   const [airlines, setAirlines] = useState<Airline[]>([]);
-  const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [showCredentialsModal, setShowCredentialsModal] = useState(false);
+  const [liveMode, setLiveMode] = useState(false);
   const [initialized, setInitialized] = useState(false);
+  const [trackVersion, setTrackVersion] = useState(0);
+  const [visible, setVisible] = useState({ airports: true, planes: true, tracks: true });
+
+  const toggleLayer = useCallback((key: keyof typeof visible) => {
+    setVisible(prev => ({ ...prev, [key]: !prev[key] }));
+  }, []);
 
   // Fix #9: request deduplication
   const fetchInProgress = useRef(false);
 
-  // On mount: check if we have cached data, show modal if no creds configured
+  // On mount: paint whatever is cached while the credentials file is picked
   useEffect(() => {
     (async () => {
       // Load airports & airlines (cached with 7-day TTL)
       fetchAirports().then(setAirports);
       fetchAirlines().then(setAirlines);
 
-      // Check if server has creds configured (env vars)
-      // If not, and no cached data, show the API key modal
       const cached = await loadFlightData();
       if (cached && cached.states && cached.states.length > 0) {
-        // We have cached data, show it immediately
-        processFlightData(cached);
+        processFlightData(cached, payloadTime(cached));
         const age = await getCacheAge();
         setCacheStatus(`Loaded from cache (${Math.round(age / 1000 / 60)} min old)`);
-        setInitialized(true);
-        setIsLoading(false);
-      } else {
-        // No cached data — show API key prompt
-        setShowApiKeyModal(true);
-        setIsLoading(false);
       }
+
+      setShowCredentialsModal(true);
+      setIsLoading(false);
     })();
   }, []);
 
-  const handleApiKeySubmit = useCallback((username: string, password: string) => {
-    setCredentials({ username, password });
-    setShowApiKeyModal(false);
+  const handleCredentialsLoaded = useCallback(() => {
+    setShowCredentialsModal(false);
+    setError(null);
+    setLiveMode(true);
     setInitialized(true);
-  }, []);
-
-  const handleApiKeySkip = useCallback(async () => {
-    setShowApiKeyModal(false);
-    setInitialized(true);
-    // Try emergency/static fallbacks
-    let data = await loadFlightDataEmergency();
-    if (!data) data = await loadFlightDataFromVercel();
-    if (!data) data = await loadStaticFlightData();
-    if (data && data.states && data.states.length > 0) {
-      processFlightData(data);
-      setCacheStatus('Using fallback data (no API credentials)');
-    } else {
-      setCacheStatus('No cached data available');
-    }
   }, []);
 
   // Process flight data into deck.gl format
-  const processFlightData = useCallback((data: { time: number; states: any[][] }) => {
+  const processFlightData = useCallback((
+    data: { time: number; states: any[][] },
+    receivedAt: number,
+    fresh = false
+  ) => {
     if (!data || !data.states || !Array.isArray(data.states)) return;
 
     const aircraft: AircraftData[] = [];
@@ -217,9 +220,47 @@ function App() {
       });
     });
 
+    recordFixes(
+      aircraft.map(item => ({ icao24: item.icao24, position: [item.position[0], item.position[1]] as [number, number] })),
+      receivedAt,
+      fresh
+    );
+
     setAircraftData(aircraft);
+    setTrackVersion(v => v + 1);
     console.log(`Processed ${aircraft.length} aircraft`);
   }, []);
+
+  // Cached → emergency → server → static snapshot
+  const applyFallback = useCallback(async (statusLabel: string) => {
+    const cached = await loadFlightData();
+    let fallback = cached;
+    let fromCache = !!(cached && cached.states && cached.states.length > 0);
+
+    if (!fallback?.states?.length) fallback = await loadFlightDataEmergency();
+    if (!fallback?.states?.length) fallback = await loadFlightDataFromVercel();
+    if (!fallback?.states?.length) fallback = await loadStaticFlightData();
+
+    if (fallback && fallback.states && fallback.states.length > 0) {
+      processFlightData(fallback, payloadTime(fallback));
+      if (fromCache) {
+        const age = await getCacheAge();
+        setCacheStatus(`${statusLabel} (${Math.round(age / 1000 / 60)} min old)`);
+      } else {
+        setCacheStatus(statusLabel);
+      }
+    } else {
+      setCacheStatus('No cached data available');
+      setAircraftData([]);
+    }
+  }, [processFlightData]);
+
+  const handleCachedOnly = useCallback(() => {
+    setShowCredentialsModal(false);
+    setLiveMode(false);
+    setInitialized(true);
+    applyFallback('Stored data — no credentials file loaded');
+  }, [applyFallback]);
 
   // Fetch flight data with deduplication
   const fetchData = useCallback(async () => {
@@ -231,16 +272,15 @@ function App() {
       setIsLoading(true);
       setError(null);
 
+      if (!liveMode) {
+        await applyFallback('Stored data — no credentials file loaded');
+        return;
+      }
+
       // Fix #1: skip API call if currently rate-limited
-      const rateLimited = await isRateLimited();
-      if (rateLimited) {
-        console.log('Rate-limited: using cached data');
-        const cached = await loadFlightData();
-        if (cached && cached.states && cached.states.length > 0) {
-          processFlightData(cached);
-          const age = await getCacheAge();
-          setCacheStatus(`Rate-limited — using cache (${Math.round(age / 1000 / 60)} min old)`);
-        }
+      if (await isRateLimited()) {
+        console.log('Rate-limited: using stored data');
+        await applyFallback('Rate-limited — showing stored data');
         return;
       }
 
@@ -248,22 +288,22 @@ function App() {
       const cachedData = await loadFlightData();
       if (cachedData && cachedData.states && cachedData.states.length > 0) {
         const age = await getCacheAge();
-        processFlightData(cachedData);
+        processFlightData(cachedData, payloadTime(cachedData));
         setCacheStatus(`Loaded from cache (${Math.round(age / 1000 / 60)} min old)`);
       }
 
-      // Fetch fresh data — credentials go through the server-side proxy
-      const authHeader = getAuthHeader();
-      const data = await fetchBrazilFlights(authHeader);
+      // Fetch fresh data — the bearer token is minted from the picked file
+      const data = await fetchBrazilFlights();
 
       if (data.states.length === 0) {
         console.warn('No aircraft found in response');
         return;
       }
 
+      const receivedAt = Date.now();
       await saveFlightData(data);
       setCacheStatus(`Live: ${data.states.length} aircraft`);
-      processFlightData(data);
+      processFlightData(data, receivedAt, true);
     } catch (err: any) {
       console.error('Error fetching flights:', err);
       setError(err.message || 'Failed to fetch flight data');
@@ -272,25 +312,18 @@ function App() {
       const statusCode = err.message?.includes('429') ? 429 : undefined;
       await recordApiFailure(statusCode);
 
-      // Fallback chain
-      let fallback = await loadFlightData();
-      if (!fallback?.states?.length) fallback = await loadFlightDataEmergency();
-      if (!fallback?.states?.length) fallback = await loadFlightDataFromVercel();
-      if (!fallback?.states?.length) fallback = await loadStaticFlightData();
+      await applyFallback('API error — showing stored data');
 
-      if (fallback && fallback.states && fallback.states.length > 0) {
-        const age = await getCacheAge();
-        setCacheStatus(`API error — using cache (${Math.round(age / 1000 / 60)} min old)`);
-        processFlightData(fallback);
-      } else {
-        setCacheStatus('No cached data available');
-        setAircraftData([]);
+      // Credentials hit their 24 h in-memory limit
+      if (!hasCredentials()) {
+        setLiveMode(false);
+        setShowCredentialsModal(true);
       }
     } finally {
       setIsLoading(false);
       fetchInProgress.current = false;
     }
-  }, [processFlightData]);
+  }, [processFlightData, applyFallback, liveMode]);
 
   // Start fetching once initialized
   useEffect(() => {
@@ -305,9 +338,26 @@ function App() {
     return () => clearInterval(interval);
   }, [initialized, fetchData]);
 
+  // Aircraft tracks, oldest segments faded out
+  const tracksLayer = useMemo(() => {
+    if (!visible.tracks) return null;
+    const segments = getTrackSegments();
+    if (!segments.length) return null;
+    return new PathLayer<TrackSegment>({
+      id: 'tracks-layer',
+      data: segments,
+      getPath: (d: TrackSegment) => d.path,
+      getColor: (d: TrackSegment) => d.color,
+      widthUnits: 'pixels',
+      getWidth: 2,
+      rounded: true,
+      pickable: false
+    });
+  }, [visible.tracks, trackVersion]);
+
   // Icon layer for aircraft
   const iconLayer = useMemo(() => {
-    if (!aircraftData.length) return null;
+    if (!visible.planes || !aircraftData.length) return null;
     return new IconLayer({
       id: 'aircraft-icon-layer',
       data: aircraftData,
@@ -324,11 +374,11 @@ function App() {
       sizeMaxPixels: 64,
       pickable: true
     });
-  }, [aircraftData]);
+  }, [aircraftData, visible.planes]);
 
   // Airports layer
   const airportsLayer = useMemo(() => {
-    if (!airports.length) return null;
+    if (!visible.airports || !airports.length) return null;
 
     const isInternational = (airport: Airport): boolean => {
       const nameLower = airport.name.toLowerCase();
@@ -355,7 +405,7 @@ function App() {
       sizeMaxPixels: 64,
       pickable: true
     });
-  }, [airports]);
+  }, [airports, visible.airports]);
 
   // Tooltip
   const getTooltip = useCallback((info: any) => {
@@ -393,8 +443,8 @@ function App() {
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      {showApiKeyModal && (
-        <ApiKeyModal onSubmit={handleApiKeySubmit} onSkip={handleApiKeySkip} />
+      {showCredentialsModal && (
+        <CredentialsModal onLoaded={handleCredentialsLoaded} onCachedOnly={handleCachedOnly} />
       )}
 
       <DeckGL
@@ -405,6 +455,7 @@ function App() {
         }}
         controller={true}
         layers={[
+          ...(tracksLayer ? [tracksLayer] : []),
           ...(airportsLayer ? [airportsLayer] : []),
           ...(iconLayer ? [iconLayer] : [])
         ]}
@@ -435,16 +486,6 @@ function App() {
         </div>
       )}
 
-      {isLoading && !showApiKeyModal && (
-        <div style={{
-          position: 'absolute', top: 10, right: 10, padding: 10,
-          backgroundColor: 'rgba(0, 0, 0, 0.8)', color: 'white',
-          borderRadius: 4, fontFamily: 'monospace', fontSize: 12, zIndex: 1000
-        }}>
-          Loading...
-        </div>
-      )}
-
       <div style={{
         position: 'absolute', bottom: 10, left: 10, padding: 10,
         backgroundColor: 'rgba(0, 0, 0, 0.8)', color: 'white',
@@ -457,7 +498,8 @@ function App() {
         <button
           onClick={() => {
             clearCredentials();
-            setShowApiKeyModal(true);
+            setLiveMode(false);
+            setShowCredentialsModal(true);
           }}
           style={{
             marginTop: 8, padding: '4px 8px', borderRadius: 4,
@@ -465,24 +507,46 @@ function App() {
             color: '#aaa', cursor: 'pointer', fontFamily: 'monospace', fontSize: 11
           }}
         >
-          {hasCredentials() ? 'Change API Key' : 'Set API Key'}
+          {hasCredentials() ? 'Reload credentials file' : 'Load credentials file'}
         </button>
       </div>
 
-      {/* Airlines Legend */}
-      {airlines.length > 0 && (
-        <div style={{
-          position: 'absolute', top: 10, right: 10, padding: 10,
-          backgroundColor: 'rgba(0, 0, 0, 0.9)', color: 'white',
-          borderRadius: 4, fontFamily: 'monospace', fontSize: 11, zIndex: 1000,
-          maxHeight: '80vh', overflowY: 'auto', minWidth: 200, maxWidth: 300
-        }}>
-          <div style={{
-            fontWeight: 'bold', marginBottom: 8, fontSize: 12,
-            borderBottom: '1px solid rgba(255,255,255,0.3)', paddingBottom: 4
-          }}>
-            Brazil Airlines ({airlines.length})
-          </div>
+      {/* Layer toggles + airlines legend */}
+      <div style={{
+        position: 'absolute', top: 10, right: 10, padding: 10,
+        backgroundColor: 'rgba(0, 0, 0, 0.9)', color: 'white',
+        borderRadius: 4, fontFamily: 'monospace', fontSize: 11, zIndex: 1000,
+        maxHeight: '80vh', overflowY: 'auto', minWidth: 200, maxWidth: 300
+      }}>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+          {(['airports', 'planes', 'tracks'] as const).map(key => (
+            <button
+              key={key}
+              onClick={() => toggleLayer(key)}
+              title={`${visible[key] ? 'Hide' : 'Show'} ${key}`}
+              style={{
+                flex: 1, padding: '5px 2px', borderRadius: 4, whiteSpace: 'nowrap',
+                border: `1px solid ${visible[key] ? '#4A90D9' : '#555'}`,
+                background: visible[key] ? 'rgba(74, 144, 217, 0.25)' : 'transparent',
+                color: visible[key] ? '#cfe6ff' : '#888',
+                cursor: 'pointer', fontFamily: 'monospace', fontSize: 10
+              }}
+            >
+              {key}
+            </button>
+          ))}
+        </div>
+        {isLoading && !showCredentialsModal && (
+          <div style={{ marginBottom: 8, opacity: 0.8 }}>Loading...</div>
+        )}
+        {airlines.length > 0 && (
+          <>
+            <div style={{
+              fontWeight: 'bold', marginBottom: 8, fontSize: 12,
+              borderBottom: '1px solid rgba(255,255,255,0.3)', paddingBottom: 4
+            }}>
+              Brazil Airlines ({airlines.length})
+            </div>
           {airlines.map((airline, index) => (
             <div
               key={airline.id || index}
@@ -501,8 +565,9 @@ function App() {
               )}
             </div>
           ))}
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

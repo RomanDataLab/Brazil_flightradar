@@ -37,16 +37,11 @@ export default async function handler(req: any, res: any) {
       'User-Agent': 'Brazil-Flight-Tracker/1.0'
     };
 
-    const openskyUsername = process.env.OPENSKY_USERNAME;
-    const openskyPassword = process.env.OPENSKY_PASSWORD;
-
-    if (openskyUsername && openskyPassword) {
-      const auth = Buffer.from(`${openskyUsername}:${openskyPassword}`).toString('base64');
-      headers['Authorization'] = `Basic ${auth}`;
-      console.log('[OpenSky Proxy] Using server-side credentials');
-    } else if (req.headers.authorization) {
+    // OpenSky only accepts OAuth2 bearer tokens since 2026-03-18. The browser
+    // mints the token from the picked credentials file; we forward it untouched.
+    if (req.headers.authorization) {
       headers['Authorization'] = req.headers.authorization;
-      console.log('[OpenSky Proxy] Using client-forwarded credentials');
+      console.log('[OpenSky Proxy] Using client-supplied bearer token');
     } else {
       console.log('[OpenSky Proxy] No credentials (anonymous)');
     }

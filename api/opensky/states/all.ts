@@ -1,59 +1,35 @@
-function setCorsHeaders(res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-}
+// Edge runtime: Vercel's Node functions (iad1 and fra1 both) could not reach
+// opensky-network.org within 8 s, so the proxy runs on the edge network instead,
+// whose egress is not an AWS range. Token forwarding is unchanged.
+export const config = { runtime: 'edge' };
 
-export default async function handler(req: any, res: any) {
-  // Always set CORS headers (including error responses)
-  setCorsHeaders(res);
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type'
+};
 
-  // Handle CORS preflight
+export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+    return new Response(null, { status: 200, headers: CORS });
   }
 
-  const openskyUrl = 'https://opensky-network.org/api/states/all';
-
-  // Extract query parameters
-  const queryParams: Record<string, string> = {};
-  Object.keys(req.query || {}).forEach(key => {
-    const value = req.query[key];
-    if (typeof value === 'string') {
-      queryParams[key] = value;
-    } else if (Array.isArray(value) && value.length > 0) {
-      queryParams[key] = value[0] as string;
-    }
-  });
-
-  const queryString = new URLSearchParams(queryParams).toString();
-  const fullUrl = queryString ? `${openskyUrl}?${queryString}` : openskyUrl;
-
-  console.log(`[OpenSky Proxy] Proxying: ${fullUrl}`);
+  const incoming = new URL(req.url);
+  const query = incoming.search || '';
 
   try {
-    const headers: HeadersInit = {
-      Accept: 'application/json',
-      'User-Agent': 'Brazil-Flight-Tracker/1.0'
-    };
-
+    const headers: Record<string, string> = { Accept: 'application/json' };
     // OpenSky only accepts OAuth2 bearer tokens since 2026-03-18. The browser
     // mints the token from the picked credentials file; we forward it untouched.
-    if (req.headers.authorization) {
-      headers['Authorization'] = req.headers.authorization;
-      console.log('[OpenSky Proxy] Using client-supplied bearer token');
-    } else {
-      console.log('[OpenSky Proxy] No credentials (anonymous)');
-    }
+    const auth = req.headers.get('authorization');
+    if (auth) headers['Authorization'] = auth;
 
-    // Fetch with timeout (8s to stay within Vercel's 10s limit)
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-
-    let response: Response;
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    let upstream: Response;
     try {
-      response = await fetch(fullUrl, {
-        method: req.method || 'GET',
+      upstream = await fetch(`https://opensky-network.org/api/states/all${query}`, {
+        method: 'GET',
         headers,
         signal: controller.signal
       });
@@ -61,41 +37,32 @@ export default async function handler(req: any, res: any) {
       clearTimeout(timeout);
     }
 
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      console.error(`[OpenSky Proxy] API returned ${response.status}: ${text.slice(0, 200)}`);
-      return res.status(response.status).json({
-        error: `OpenSky API error: ${response.status} ${response.statusText}`,
-        detail: text.slice(0, 200)
-      });
-    }
-
-    // Parse response safely (OpenSky sometimes returns HTML instead of JSON)
-    const text = await response.text();
-    let data: any;
+    const text = await upstream.text();
     try {
-      data = JSON.parse(text);
+      JSON.parse(text);
     } catch {
-      console.error(`[OpenSky Proxy] Non-JSON response: ${text.slice(0, 200)}`);
-      return res.status(502).json({
-        error: 'OpenSky returned non-JSON response',
-        detail: text.slice(0, 200)
+      console.error('[OpenSky Edge] Non-JSON response:', text.slice(0, 200));
+      return new Response(JSON.stringify({ error: 'OpenSky returned non-JSON response' }), {
+        status: 502,
+        headers: { ...CORS, 'Content-Type': 'application/json' }
       });
     }
 
-    return res.status(200).json(data);
+    return new Response(text, {
+      status: upstream.status,
+      headers: { ...CORS, 'Content-Type': 'application/json' }
+    });
   } catch (error: any) {
     if (error.name === 'AbortError') {
-      console.error('[OpenSky Proxy] Request timed out after 8s');
-      return res.status(504).json({
+      console.error('[OpenSky Edge] Upstream timed out after 25s');
+      return new Response(JSON.stringify({
         error: 'OpenSky API request timed out',
         message: 'The API took too long to respond. Try again shortly.'
-      });
+      }), { status: 504, headers: { ...CORS, 'Content-Type': 'application/json' } });
     }
-    console.error('[OpenSky Proxy] Error:', error.message);
-    return res.status(500).json({
-      error: 'Proxy error',
-      message: error.message
+    return new Response(JSON.stringify({ error: 'Proxy error', message: String(error.message || error) }), {
+      status: 500,
+      headers: { ...CORS, 'Content-Type': 'application/json' }
     });
   }
 }

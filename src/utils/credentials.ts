@@ -1,18 +1,13 @@
 // OpenSky switched to OAuth2 client-credentials on 2026-03-18; Basic auth with
 // username/password is rejected. The client secret is held in memory only and
 // exchanged for a 30-minute access token when needed.
-// Keycloak allows the deployed origins but answers 403 "Invalid origin" for
-// localhost, so dev keeps the vite proxy rule in vite.config.js and prod calls
-// the auth server directly.
+// Keycloak answers 403 "Invalid origin" to any browser Origin for this API
+// client, and OpenSky drops requests from Vercel's network, so the exchange
+// goes through the self-hosted relay, which strips the Origin header.
 
-const KEYCLOAK_TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
+const RELAY_TOKEN_URL = 'https://airflight-opensky.89.167.14.156.sslip.io/auth/realms/opensky-network/protocol/openid-connect/token';
 const CREDENTIAL_TTL_MS = 24 * 60 * 60 * 1000;
 const TOKEN_REFRESH_MARGIN_MS = 30 * 1000;
-
-function tokenEndpoint(): string {
-  const host = typeof location === 'undefined' ? '' : location.hostname;
-  return host === 'localhost' || host === '127.0.0.1' || host === '' ? '/api/auth-token' : KEYCLOAK_TOKEN_URL;
-}
 
 export interface OpenSkyClientCredentials {
   clientId: string;
@@ -91,7 +86,7 @@ export async function getAccessToken(force = false): Promise<string> {
 
   let response: Response;
   try {
-    response = await fetch(tokenEndpoint(), {
+    response = await fetch(RELAY_TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body

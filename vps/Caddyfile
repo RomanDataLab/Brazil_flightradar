@@ -1,0 +1,48 @@
+{
+	auto_https off
+	admin off
+}
+
+:80 {
+	# handle blocks run in file order, so the health probe must come first.
+	@healthz path /healthz
+	handle @healthz {
+		respond "" 200
+	}
+
+	@preflight method OPTIONS
+	handle @preflight {
+		header Access-Control-Allow-Origin "*"
+		header Access-Control-Allow-Methods "GET, OPTIONS"
+		header Access-Control-Allow-Headers "Authorization, Content-Type"
+		header Access-Control-Max-Age "86400"
+		respond "" 204
+	}
+
+	# Keycloak answers 403 "Invalid origin" to any browser Origin for an API
+	# client, so the Origin and Referer are removed before forwarding.
+	handle /auth/* {
+		header {
+			>Access-Control-Allow-Origin "https://auth.opensky-network.org" "*"
+			?Access-Control-Allow-Origin "*"
+		}
+		reverse_proxy https://auth.opensky-network.org {
+			header_up Host auth.opensky-network.org
+			header_up -Origin
+			header_up -Referer
+		}
+	}
+
+	# OpenSky blocks browser fetch of /api/states/all, and Vercel egress too.
+	# One deferred header block keeps a single Access-Control-Allow-Origin,
+	# because upstream echoes its own value.
+	handle {
+		header {
+			>Access-Control-Allow-Origin "https://opensky-network.org" "*"
+			?Access-Control-Allow-Origin "*"
+		}
+		reverse_proxy https://opensky-network.org {
+			header_up Host opensky-network.org
+		}
+	}
+}

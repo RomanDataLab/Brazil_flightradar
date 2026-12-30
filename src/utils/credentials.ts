@@ -5,7 +5,7 @@
 // client, and OpenSky drops requests from Vercel's network, so the exchange
 // goes through the self-hosted relay, which strips the Origin header.
 
-const RELAY_TOKEN_URL = 'https://airflight-opensky.89.167.14.156.sslip.io/auth/realms/opensky-network/protocol/openid-connect/token';
+const RELAY_TOKEN_URL = 'https://airbrazil.89.167.14.156.sslip.io/auth/realms/opensky-network/protocol/openid-connect/token';
 const CREDENTIAL_TTL_MS = 24 * 60 * 60 * 1000;
 const TOKEN_REFRESH_MARGIN_MS = 30 * 1000;
 

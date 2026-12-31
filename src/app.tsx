@@ -4,10 +4,10 @@ import DeckGL from '@deck.gl/react';
 import { IconLayer, PathLayer } from '@deck.gl/layers';
 import { Map } from 'react-map-gl/maplibre';
 import { parseCredentialsFile, setCredentials, clearCredentials, hasCredentials, getAccessToken } from './utils/credentials';
-import { recordFixes, getTrackSegments, TrackSegment } from './utils/tracks';
+import { recordFixes, getTrails, Trail } from './utils/tracks';
 import { fetchBrazilFlights, DATA_INDEX } from './api/opensky';
 import { saveFlightData, loadFlightData, loadFlightDataEmergency, recordApiFailure, loadStaticFlightData, loadFlightDataFromVercel, isRateLimited, getCacheAge } from './utils/storage';
-import { fetchAirports, Airport } from './utils/airports';
+import { fetchAirports, classifyAirport, countByClass, type Airport, type AirportClass } from './utils/airports';
 import { fetchAirlines, Airline } from './utils/airlines';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -27,8 +27,26 @@ const INITIAL_VIEW_STATE = {
 // Dark OpenStreetMap style (CartoDB Dark Matter)
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-nolabels-gl-style/style.json';
 
-// Update interval: 5 minutes
-const UPDATE_INTERVAL_MS = 5 * 60 * 1000;
+const AIRPORT_COLORS: Record<AirportClass, [number, number, number]> = {
+  international: [255, 200, 87],
+  domestic: [88, 217, 160],
+  local: [140, 151, 165]
+};
+
+const AIRPORT_SIZES: Record<AirportClass, number> = {
+  international: 2,
+  domestic: 1.4,
+  local: 1
+};
+
+const AIRPORT_CLASSES: { key: AirportClass; label: string }[] = [
+  { key: 'international', label: 'International' },
+  { key: 'domestic', label: 'Domestic' },
+  { key: 'local', label: 'Local / uncoded' }
+];
+
+// Update interval: 10 seconds, so a 10 s trail always has a fresh fix to fade
+const UPDATE_INTERVAL_MS = 10 * 1000;
 
 interface AircraftData {
   position: [number, number, number];
@@ -338,16 +356,24 @@ function App() {
     return () => clearInterval(interval);
   }, [initialized, fetchData]);
 
-  // Aircraft tracks, oldest segments faded out
+  // Trail alpha depends on the wall clock, so it needs its own frames between
+  // fixes; otherwise the wake only steps once per poll.
+  useEffect(() => {
+    if (!visible.tracks || !liveMode) return;
+    const tick = setInterval(() => setTrackVersion(v => v + 1), 250);
+    return () => clearInterval(tick);
+  }, [visible.tracks, liveMode]);
+
+  // Wake behind each aircraft: opaque at the plane, gone 10 s back
   const tracksLayer = useMemo(() => {
     if (!visible.tracks) return null;
-    const segments = getTrackSegments();
-    if (!segments.length) return null;
-    return new PathLayer<TrackSegment>({
+    const trails = getTrails();
+    if (!trails.length) return null;
+    return new PathLayer<Trail>({
       id: 'tracks-layer',
-      data: segments,
-      getPath: (d: TrackSegment) => d.path,
-      getColor: (d: TrackSegment) => d.color,
+      data: trails,
+      getPath: (d: Trail) => d.path,
+      getColor: (d: Trail) => d.colors,
       widthUnits: 'pixels',
       getWidth: 2,
       rounded: true,
@@ -376,36 +402,31 @@ function App() {
     });
   }, [aircraftData, visible.planes]);
 
-  // Airports layer
+  // Airports layer, tinted by class
   const airportsLayer = useMemo(() => {
     if (!visible.airports || !airports.length) return null;
-
-    const isInternational = (airport: Airport): boolean => {
-      const nameLower = airport.name.toLowerCase();
-      const typeLower = airport.type.toLowerCase();
-      return nameLower.includes('international') ||
-             nameLower.includes('internacional') ||
-             typeLower.includes('international');
-    };
 
     return new IconLayer({
       id: 'airports-layer',
       data: airports,
       getPosition: (d: Airport) => [d.longitude, d.latitude],
-      getIcon: (d: Airport) => ({
-        url: isInternational(d) ? '/airport-yellow.svg' : '/airport.svg',
+      getIcon: () => ({
+        url: '/airport.svg',
         width: 32,
         height: 32,
         anchorY: 16,
-        mask: false
+        mask: true
       }),
-      getSize: (d: Airport) => isInternational(d) ? 2 : 1,
+      getColor: (d: Airport) => AIRPORT_COLORS[classifyAirport(d)],
+      getSize: (d: Airport) => AIRPORT_SIZES[classifyAirport(d)],
       sizeScale: 2,
-      sizeMinPixels: 16,
-      sizeMaxPixels: 64,
+      sizeMinPixels: 14,
+      sizeMaxPixels: 56,
       pickable: true
     });
   }, [airports, visible.airports]);
+
+  const airportCounts = useMemo(() => countByClass(airports), [airports]);
 
   // Tooltip
   const getTooltip = useCallback((info: any) => {
@@ -420,6 +441,7 @@ function App() {
             <div>City: ${airport.city}</div>
             ${airport.iata ? `<div>IATA: ${airport.iata}</div>` : ''}
             ${airport.icao ? `<div>ICAO: ${airport.icao}</div>` : ''}
+            <div>Class: ${classifyAirport(airport)}</div>
             <div>Altitude: ${Math.round(airport.altitude)} ft</div>
           </div>
         `,
@@ -493,7 +515,7 @@ function App() {
       }}>
         <div>Aircraft: {aircraftData.length}</div>
         <div>Airports: {airports.length}</div>
-        <div>Updates every 5 min</div>
+        <div>Updates every 10 s</div>
         {cacheStatus && <div style={{ marginTop: 4, fontSize: 11, opacity: 0.8 }}>{cacheStatus}</div>}
         <button
           onClick={() => {
@@ -536,6 +558,29 @@ function App() {
             </button>
           ))}
         </div>
+        {airports.length > 0 && (
+          <div style={{ marginBottom: 10, opacity: visible.airports ? 1 : 0.4 }}>
+            <div style={{
+              fontWeight: 'bold', marginBottom: 6, fontSize: 11,
+              borderBottom: '1px solid rgba(255,255,255,0.3)', paddingBottom: 4
+            }}>
+              Airports ({airports.length})
+            </div>
+            {AIRPORT_CLASSES.map(({ key, label }) => {
+              const rgb = `rgb(${AIRPORT_COLORS[key][0]}, ${AIRPORT_COLORS[key][1]}, ${AIRPORT_COLORS[key][2]})`;
+              return (
+                <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
+                  <span style={{
+                    width: 9, height: 9, borderRadius: 2, flexShrink: 0,
+                    background: rgb, display: 'inline-block'
+                  }} />
+                  <span style={{ color: rgb }}>{label}</span>
+                  <span style={{ marginLeft: 'auto', opacity: 0.7 }}>{airportCounts[key]}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {isLoading && !showCredentialsModal && (
           <div style={{ marginBottom: 8, opacity: 0.8 }}>Loading...</div>
         )}

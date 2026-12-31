@@ -23,6 +23,57 @@ const CACHE_KEY = 'openflights_airports';
 const CACHE_TS_KEY = 'openflights_airports_ts';
 const CACHE_DURATION = 7 * 24 * 60 * 60 * 1000; // 7 days (data rarely changes)
 
+export type AirportClass = 'international' | 'domestic' | 'local';
+
+// Airports ANAC authorises for international passenger flights, whose OpenFlights
+// name does not already say "Internacional". Derived from
+// https://sas.anac.gov.br/sas/registros/registros/registros.csv on 2026-12-31:
+// rows with Natureza Operação = INTERNACIONAL, Situação SIROS in {Em Operação,
+// A Operar}, Fim Operação >= 2026-12-31 and Objeto Transporte = PASSAGEIROS,
+// kept only where the ICAO exists in the OpenFlights Brazil extract. OpenFlights
+// itself classifies nothing — all 264 Brazil rows are typed "airport".
+// Cargo-only international fields (SBVT, SBSJ, SDSC) are deliberately absent.
+const INTERNATIONAL_ICAO = new Set([
+  'SBBE', // Belém / Val de Cans
+  'SBBR', // Brasília
+  'SBCB', // Cabo Frio
+  'SBCF', // Belo Horizonte / Confins
+  'SBCT', // Curitiba / Afonso Pena
+  'SBEG', // Manaus / Eduardo Gomes
+  'SBFI', // Foz do Iguaçu / Cataratas
+  'SBFL', // Florianópolis / Hercílio Luz
+  'SBFZ', // Fortaleza / Pinto Martins
+  'SBGL', // Rio de Janeiro / Galeão
+  'SBGO', // Goiânia / Santa Genoveva
+  'SBGR', // São Paulo / Guarulhos
+  'SBJP', // João Pessoa / Castro Pinto
+  'SBKP', // Campinas / Viracopos
+  'SBMO', // Maceió / Zumbi dos Palmares
+  'SBPA', // Porto Alegre / Salgado Filho
+  'SBPS', // Porto Seguro
+  'SBRF', // Recife / Guararapes
+  'SBSG', // Natal / Aluízio Alves
+  'SBSL', // São Luís / Marechal Cunha Machado
+  'SBSV'  // Salvador / Deputado Luís Eduardo Magalhães
+]);
+
+const INTERNATIONAL_NAME = /internacion|international/i;
+
+// international: authorised for international flights (name label or ANAC route
+// registry); domestic: scheduled service with an IATA code; local: uncoded
+// airfield, aeroclub, military base or heliport with no IATA code.
+export function classifyAirport(airport: Airport): AirportClass {
+  if (INTERNATIONAL_NAME.test(airport.name) || INTERNATIONAL_ICAO.has(airport.icao)) return 'international';
+  if (airport.iata) return 'domestic';
+  return 'local';
+}
+
+export function countByClass(airports: Airport[]): Record<AirportClass, number> {
+  const counts: Record<AirportClass, number> = { international: 0, domestic: 0, local: 0 };
+  for (const airport of airports) counts[classifyAirport(airport)]++;
+  return counts;
+}
+
 export async function fetchAirports(): Promise<Airport[]> {
   // Try cache first
   try {

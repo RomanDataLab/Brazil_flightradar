@@ -81,6 +81,11 @@ async function setMetadata(meta: FlightMetadata): Promise<void> {
 
 // --- Public API ---
 
+// The live poll runs every 10 s; the shared cache only needs one snapshot per
+// minute to serve a fallback.
+const VERCEL_SYNC_INTERVAL_MS = 60 * 1000;
+let lastVercelSyncAt = 0;
+
 export async function saveFlightData(data: FlightData): Promise<void> {
   if (!data || !data.states || data.states.length === 0) {
     console.warn('Not saving empty flight data');
@@ -97,9 +102,12 @@ export async function saveFlightData(data: FlightData): Promise<void> {
     console.log(`Saved ${data.states.length} aircraft to IndexedDB`);
 
     // Also sync to Vercel in the background (non-blocking)
-    saveFlightDataToVercel(data).catch(err => {
-      console.debug('Vercel sync failed (non-critical):', err);
-    });
+    if (Date.now() - lastVercelSyncAt >= VERCEL_SYNC_INTERVAL_MS) {
+      lastVercelSyncAt = Date.now();
+      saveFlightDataToVercel(data).catch(err => {
+        console.debug('Vercel sync failed (non-critical):', err);
+      });
+    }
   } catch (error) {
     console.error('Error saving flight data to IndexedDB:', error);
     // Fallback to localStorage

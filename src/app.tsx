@@ -39,14 +39,6 @@ const AIRPORT_CLASSES: { key: AirportClass; label: string }[] = [
   { key: 'local', label: 'Local / uncoded' }
 ];
 
-const AIRPORT_HOVER_SCALE = 1.5;
-const AIRPORT_BLINK_PERIOD_MS = 5 * 1000;
-const AIRPORT_BLINK_DIM_MS = 350;
-const AIRPORT_BLINK_TICK_MS = 100;
-// A fully transparent phase, not a faint one: at 15% the icon still reads as
-// lit on the dark basemap, so the blink was hard to see.
-const AIRPORT_BLINK_DIM_ALPHA = 0;
-
 // Update interval: 10 seconds, so a 10 s trail always has a fresh fix to fade
 const UPDATE_INTERVAL_MS = 10 * 1000;
 
@@ -174,22 +166,7 @@ function App() {
   const [initialized, setInitialized] = useState(false);
   const [trackVersion, setTrackVersion] = useState(0);
   const [visible, setVisible] = useState({ airports: true, planes: true, tracks: true });
-  const [hoveredAirport, setHoveredAirport] = useState<Airport | null>(null);
-  const [, setBlinkTick] = useState(0);
   const [pointerInside, setPointerInside] = useState(false);
-  const hoveredAirportId = useRef<number | null>(null);
-  const hoverStartedAt = useRef(0);
-
-  const handleHover = useCallback((info: any) => {
-    const airport = info?.layer?.id === 'airports-layer' && info.object
-      ? info.object as Airport
-      : null;
-    const id = airport ? airport.id : null;
-    if (id === hoveredAirportId.current) return;
-    hoveredAirportId.current = id;
-    hoverStartedAt.current = Date.now();
-    setHoveredAirport(airport);
-  }, []);
 
   const toggleLayer = useCallback((key: keyof typeof visible) => {
     setVisible(prev => ({ ...prev, [key]: !prev[key] }));
@@ -380,14 +357,7 @@ function App() {
     return () => clearInterval(interval);
   }, [initialized, fetchData]);
 
-  // Blink phase is wall-clock based, so it needs React renders between pointer moves.
-  useEffect(() => {
-    if (!hoveredAirport) return;
-    const tick = setInterval(() => setBlinkTick(v => v + 1), AIRPORT_BLINK_TICK_MS);
-    return () => clearInterval(tick);
-  }, [hoveredAirport]);
-
-  // deck.gl defers picking to the next redraw, so with a static scene a hover is
+  // deck.gl defers picking to the next redraw, so with a static scene a tooltip is
   // only noticed at the next data poll. The canvas keeps drawing while the
   // pointer is inside it.
   const tracksLayer = useMemo(() => {
@@ -431,16 +401,7 @@ function App() {
     });
   }, [aircraftData, visible.planes]);
 
-  // Airports layer, tinted by class; the hovered airport grows 1.5x and blanks
-  // once every 5 s, the first blink confirming the pick.
-  const hoverDimmed = hoveredAirport !== null &&
-    (Date.now() - hoverStartedAt.current) % AIRPORT_BLINK_PERIOD_MS < AIRPORT_BLINK_DIM_MS;
-
-  // deck.gl regenerates an attribute only when its data or its update trigger
-  // changes; the airports array is loaded once, so the hover state has to carry
-  // the trigger or the new accessor closures are ignored.
-  const hoverTrigger = hoveredAirport ? `${hoveredAirport.id}:${hoverDimmed ? 'dim' : 'lit'}` : 'none';
-
+  // Airports layer, tinted by class
   const airportsLayer = useMemo(() => {
     if (!visible.airports || !airports.length) return null;
 
@@ -455,24 +416,14 @@ function App() {
         anchorY: 16,
         mask: true
       }),
-      getColor: (d: Airport) => {
-        const rgb = AIRPORT_COLORS[classifyAirport(d)];
-        if (hoverDimmed && d.id === hoveredAirport?.id) {
-          return [rgb[0], rgb[1], rgb[2], AIRPORT_BLINK_DIM_ALPHA];
-        }
-        return rgb;
-      },
-      getSize: (d: Airport) => {
-        const px = airportPixelSize(d);
-        return (d.id === hoveredAirport?.id ? px * AIRPORT_HOVER_SCALE : px) / AIRPORT_SIZE_SCALE;
-      },
+      getColor: (d: Airport) => AIRPORT_COLORS[classifyAirport(d)],
+      getSize: (d: Airport) => airportPixelSize(d) / AIRPORT_SIZE_SCALE,
       sizeScale: AIRPORT_SIZE_SCALE,
       sizeMinPixels: AIRPORT_SIZE_MIN_PX,
       sizeMaxPixels: AIRPORT_SIZE_MAX_PX,
-      updateTriggers: { getSize: hoverTrigger, getColor: hoverTrigger },
       pickable: true
     });
-  }, [airports, visible.airports, hoveredAirport, hoverDimmed, hoverTrigger]);
+  }, [airports, visible.airports]);
 
   const airportCounts = useMemo(() => countByClass(airports), [airports]);
 
@@ -517,10 +468,7 @@ function App() {
       // A cursor that is already over the map when the page loads never fires an
       // enter event, which would leave picking without a redraw to run in.
       onPointerMove={() => setPointerInside(true)}
-      onPointerLeave={() => {
-        setPointerInside(false);
-        setHoveredAirport(null);
-      }}
+      onPointerLeave={() => setPointerInside(false)}
     >
       {showCredentialsModal && (
         <CredentialsModal onLoaded={handleCredentialsLoaded} onCachedOnly={handleCachedOnly} />
@@ -540,7 +488,6 @@ function App() {
           ...(iconLayer ? [iconLayer] : [])
         ]}
         getTooltip={getTooltip}
-        onHover={handleHover}
       >
         <Map
           mapStyle={MAP_STYLE}
@@ -575,7 +522,6 @@ function App() {
         <div>Aircraft: {aircraftData.length}</div>
         <div>Airports: {airports.length}</div>
         <div>Updates every 10 s</div>
-        <div>Hover: {hoveredAirport ? `${hoveredAirport.iata || '—'}/${hoveredAirport.icao}` : 'none'}</div>
         {cacheStatus && <div style={{ marginTop: 4, fontSize: 11, opacity: 0.8 }}>{cacheStatus}</div>}
         <button
           onClick={() => {

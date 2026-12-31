@@ -74,6 +74,24 @@ export function countByClass(airports: Airport[]): Record<AirportClass, number> 
   return counts;
 }
 
+// IconLayer defaults to sizeUnits 'pixels', so the accessor value only becomes a
+// drawn size after sizeScale and the min/max pixel clamp. The 14 px floor binds
+// for every class at this scale, which is why the hover growth has to multiply
+// the clamped pixel size rather than the raw per-class value.
+export const AIRPORT_SIZES: Record<AirportClass, number> = {
+  international: 2,
+  domestic: 1.4,
+  local: 1
+};
+export const AIRPORT_SIZE_SCALE = 2;
+export const AIRPORT_SIZE_MIN_PX = 14;
+export const AIRPORT_SIZE_MAX_PX = 56;
+
+export function airportPixelSize(airport: Airport): number {
+  const size = AIRPORT_SIZES[classifyAirport(airport)] * AIRPORT_SIZE_SCALE;
+  return Math.min(AIRPORT_SIZE_MAX_PX, Math.max(AIRPORT_SIZE_MIN_PX, size));
+}
+
 export async function fetchAirports(): Promise<Airport[]> {
   // Try cache first
   try {

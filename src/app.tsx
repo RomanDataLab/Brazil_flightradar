@@ -7,7 +7,7 @@ import { parseCredentialsFile, setCredentials, clearCredentials, hasCredentials,
 import { recordFixes, getTrails, Trail } from './utils/tracks';
 import { fetchBrazilFlights, DATA_INDEX } from './api/opensky';
 import { saveFlightData, loadFlightData, loadFlightDataEmergency, recordApiFailure, loadStaticFlightData, loadFlightDataFromVercel, isRateLimited, getCacheAge } from './utils/storage';
-import { fetchAirports, classifyAirport, countByClass, type Airport, type AirportClass } from './utils/airports';
+import { fetchAirports, classifyAirport, countByClass, airportPixelSize, AIRPORT_SIZE_SCALE, AIRPORT_SIZE_MIN_PX, AIRPORT_SIZE_MAX_PX, type Airport, type AirportClass } from './utils/airports';
 import { fetchAirlines, Airline } from './utils/airlines';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -33,17 +33,19 @@ const AIRPORT_COLORS: Record<AirportClass, [number, number, number]> = {
   local: [140, 151, 165]
 };
 
-const AIRPORT_SIZES: Record<AirportClass, number> = {
-  international: 2,
-  domestic: 1.4,
-  local: 1
-};
-
 const AIRPORT_CLASSES: { key: AirportClass; label: string }[] = [
   { key: 'international', label: 'International' },
   { key: 'domestic', label: 'Domestic' },
   { key: 'local', label: 'Local / uncoded' }
 ];
+
+const AIRPORT_HOVER_SCALE = 1.5;
+const AIRPORT_BLINK_PERIOD_MS = 5 * 1000;
+const AIRPORT_BLINK_DIM_MS = 350;
+const AIRPORT_BLINK_TICK_MS = 100;
+// IconLayer discards a fragment below alphaCutoff 0.05, so the dim phase stays
+// faintly drawn instead of vanishing outright.
+const AIRPORT_BLINK_DIM_ALPHA = 38;
 
 // Update interval: 10 seconds, so a 10 s trail always has a fresh fix to fade
 const UPDATE_INTERVAL_MS = 10 * 1000;
@@ -172,6 +174,21 @@ function App() {
   const [initialized, setInitialized] = useState(false);
   const [trackVersion, setTrackVersion] = useState(0);
   const [visible, setVisible] = useState({ airports: true, planes: true, tracks: true });
+  const [hoveredAirport, setHoveredAirport] = useState<Airport | null>(null);
+  const [, setBlinkTick] = useState(0);
+  const hoveredAirportId = useRef<number | null>(null);
+  const hoverStartedAt = useRef(0);
+
+  const handleHover = useCallback((info: any) => {
+    const airport = info?.layer?.id === 'airports-layer' && info.object
+      ? info.object as Airport
+      : null;
+    const id = airport ? airport.id : null;
+    if (id === hoveredAirportId.current) return;
+    hoveredAirportId.current = id;
+    hoverStartedAt.current = Date.now();
+    setHoveredAirport(airport);
+  }, []);
 
   const toggleLayer = useCallback((key: keyof typeof visible) => {
     setVisible(prev => ({ ...prev, [key]: !prev[key] }));
@@ -364,6 +381,13 @@ function App() {
     return () => clearInterval(tick);
   }, [visible.tracks, liveMode]);
 
+  // Blink phase is wall-clock based, so it needs redraws between pointer moves.
+  useEffect(() => {
+    if (!hoveredAirport) return;
+    const tick = setInterval(() => setBlinkTick(v => v + 1), AIRPORT_BLINK_TICK_MS);
+    return () => clearInterval(tick);
+  }, [hoveredAirport]);
+
   // Wake behind each aircraft: opaque at the plane, gone 10 s back
   const tracksLayer = useMemo(() => {
     if (!visible.tracks) return null;
@@ -402,7 +426,11 @@ function App() {
     });
   }, [aircraftData, visible.planes]);
 
-  // Airports layer, tinted by class
+  // Airports layer, tinted by class; the hovered airport grows 1.5x and dims
+  // once every 5 s, the first dim confirming the pick.
+  const hoverDimmed = hoveredAirport !== null &&
+    (Date.now() - hoverStartedAt.current) % AIRPORT_BLINK_PERIOD_MS < AIRPORT_BLINK_DIM_MS;
+
   const airportsLayer = useMemo(() => {
     if (!visible.airports || !airports.length) return null;
 
@@ -417,14 +445,23 @@ function App() {
         anchorY: 16,
         mask: true
       }),
-      getColor: (d: Airport) => AIRPORT_COLORS[classifyAirport(d)],
-      getSize: (d: Airport) => AIRPORT_SIZES[classifyAirport(d)],
-      sizeScale: 2,
-      sizeMinPixels: 14,
-      sizeMaxPixels: 56,
+      getColor: (d: Airport) => {
+        const rgb = AIRPORT_COLORS[classifyAirport(d)];
+        if (hoverDimmed && d.id === hoveredAirport?.id) {
+          return [rgb[0], rgb[1], rgb[2], AIRPORT_BLINK_DIM_ALPHA];
+        }
+        return rgb;
+      },
+      getSize: (d: Airport) => {
+        const px = airportPixelSize(d);
+        return (d.id === hoveredAirport?.id ? px * AIRPORT_HOVER_SCALE : px) / AIRPORT_SIZE_SCALE;
+      },
+      sizeScale: AIRPORT_SIZE_SCALE,
+      sizeMinPixels: AIRPORT_SIZE_MIN_PX,
+      sizeMaxPixels: AIRPORT_SIZE_MAX_PX,
       pickable: true
     });
-  }, [airports, visible.airports]);
+  }, [airports, visible.airports, hoveredAirport, hoverDimmed]);
 
   const airportCounts = useMemo(() => countByClass(airports), [airports]);
 
@@ -482,6 +519,7 @@ function App() {
           ...(iconLayer ? [iconLayer] : [])
         ]}
         getTooltip={getTooltip}
+        onHover={handleHover}
       >
         <Map
           mapStyle={MAP_STYLE}

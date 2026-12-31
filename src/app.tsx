@@ -43,9 +43,9 @@ const AIRPORT_HOVER_SCALE = 1.5;
 const AIRPORT_BLINK_PERIOD_MS = 5 * 1000;
 const AIRPORT_BLINK_DIM_MS = 350;
 const AIRPORT_BLINK_TICK_MS = 100;
-// IconLayer discards a fragment below alphaCutoff 0.05, so the dim phase stays
-// faintly drawn instead of vanishing outright.
-const AIRPORT_BLINK_DIM_ALPHA = 38;
+// A fully transparent phase, not a faint one: at 15% the icon still reads as
+// lit on the dark basemap, so the blink was hard to see.
+const AIRPORT_BLINK_DIM_ALPHA = 0;
 
 // Update interval: 10 seconds, so a 10 s trail always has a fresh fix to fade
 const UPDATE_INTERVAL_MS = 10 * 1000;
@@ -426,10 +426,15 @@ function App() {
     });
   }, [aircraftData, visible.planes]);
 
-  // Airports layer, tinted by class; the hovered airport grows 1.5x and dims
-  // once every 5 s, the first dim confirming the pick.
+  // Airports layer, tinted by class; the hovered airport grows 1.5x and blanks
+  // once every 5 s, the first blink confirming the pick.
   const hoverDimmed = hoveredAirport !== null &&
     (Date.now() - hoverStartedAt.current) % AIRPORT_BLINK_PERIOD_MS < AIRPORT_BLINK_DIM_MS;
+
+  // deck.gl regenerates an attribute only when its data or its update trigger
+  // changes; the airports array is loaded once, so the hover state has to carry
+  // the trigger or the new accessor closures are ignored.
+  const hoverTrigger = hoveredAirport ? `${hoveredAirport.id}:${hoverDimmed ? 'dim' : 'lit'}` : 'none';
 
   const airportsLayer = useMemo(() => {
     if (!visible.airports || !airports.length) return null;
@@ -459,9 +464,10 @@ function App() {
       sizeScale: AIRPORT_SIZE_SCALE,
       sizeMinPixels: AIRPORT_SIZE_MIN_PX,
       sizeMaxPixels: AIRPORT_SIZE_MAX_PX,
+      updateTriggers: { getSize: hoverTrigger, getColor: hoverTrigger },
       pickable: true
     });
-  }, [airports, visible.airports, hoveredAirport, hoverDimmed]);
+  }, [airports, visible.airports, hoveredAirport, hoverDimmed, hoverTrigger]);
 
   const airportCounts = useMemo(() => countByClass(airports), [airports]);
 
@@ -554,6 +560,7 @@ function App() {
         <div>Aircraft: {aircraftData.length}</div>
         <div>Airports: {airports.length}</div>
         <div>Updates every 10 s</div>
+        <div>Hover: {hoveredAirport ? `${hoveredAirport.iata || '—'}/${hoveredAirport.icao}` : 'none'}</div>
         {cacheStatus && <div style={{ marginTop: 4, fontSize: 11, opacity: 0.8 }}>{cacheStatus}</div>}
         <button
           onClick={() => {

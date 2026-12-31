@@ -74,16 +74,16 @@ export function countByClass(airports: Airport[]): Record<AirportClass, number> 
   return counts;
 }
 
-// IconLayer defaults to sizeUnits 'pixels', so the accessor value only becomes a
-// drawn size after sizeScale and the min/max pixel clamp. The 14 px floor binds
-// for every class at this scale, which is why the hover growth has to multiply
-// the clamped pixel size rather than the raw per-class value.
+// Sizes are the pixels each marker draws at. IconLayer defaults to sizeUnits
+// 'pixels', so the accessor value passes through sizeScale and then the pixel
+// clamp; the earlier 2/1.4/1 values all landed under the 14 px floor and drew
+// identically. International gets 1.5x so the ANAC-authorised fields stand out.
 export const AIRPORT_SIZES: Record<AirportClass, number> = {
-  international: 2,
-  domestic: 1.4,
-  local: 1
+  international: 21,
+  domestic: 14,
+  local: 14
 };
-export const AIRPORT_SIZE_SCALE = 2;
+export const AIRPORT_SIZE_SCALE = 1;
 export const AIRPORT_SIZE_MIN_PX = 14;
 export const AIRPORT_SIZE_MAX_PX = 56;
 

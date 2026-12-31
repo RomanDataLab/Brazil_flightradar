@@ -4,7 +4,7 @@ import DeckGL from '@deck.gl/react';
 import { IconLayer, PathLayer } from '@deck.gl/layers';
 import { Map } from 'react-map-gl/maplibre';
 import { parseCredentialsFile, setCredentials, clearCredentials, hasCredentials, getAccessToken } from './utils/credentials';
-import { recordFixes, getTrails, Trail } from './utils/tracks';
+import { recordFixes, getTrails, type Trail, type TrackFix } from './utils/tracks';
 import { fetchBrazilFlights, DATA_INDEX } from './api/opensky';
 import { saveFlightData, loadFlightData, loadFlightDataEmergency, recordApiFailure, loadStaticFlightData, loadFlightDataFromVercel, isRateLimited, getCacheAge } from './utils/storage';
 import { fetchAirports, classifyAirport, countByClass, airportPixelSize, AIRPORT_SIZE_SCALE, AIRPORT_SIZE_MIN_PX, AIRPORT_SIZE_MAX_PX, type Airport, type AirportClass } from './utils/airports';
@@ -176,6 +176,7 @@ function App() {
   const [visible, setVisible] = useState({ airports: true, planes: true, tracks: true });
   const [hoveredAirport, setHoveredAirport] = useState<Airport | null>(null);
   const [, setBlinkTick] = useState(0);
+  const [pointerInside, setPointerInside] = useState(false);
   const hoveredAirportId = useRef<number | null>(null);
   const hoverStartedAt = useRef(0);
 
@@ -232,6 +233,7 @@ function App() {
     if (!data || !data.states || !Array.isArray(data.states)) return;
 
     const aircraft: AircraftData[] = [];
+    const fixes: TrackFix[] = [];
     data.states.forEach((state, index) => {
       if (!state || !Array.isArray(state)) return;
 
@@ -253,13 +255,18 @@ function App() {
         altitude: baroAltitude,
         velocity: velocity || null
       });
+
+      // The raw trueTrack is kept separate from the icon heading because a missing
+      // track angle must not be read as due north when projecting the wake.
+      fixes.push({
+        icao24: icao24 || `unknown-${index}`,
+        position: [lon, lat],
+        velocity: velocity ?? null,
+        trueTrack: trueTrack ?? null
+      });
     });
 
-    recordFixes(
-      aircraft.map(item => ({ icao24: item.icao24, position: [item.position[0], item.position[1]] as [number, number] })),
-      receivedAt,
-      fresh
-    );
+    recordFixes(fixes, receivedAt, fresh);
 
     setAircraftData(aircraft);
     setTrackVersion(v => v + 1);
@@ -373,25 +380,23 @@ function App() {
     return () => clearInterval(interval);
   }, [initialized, fetchData]);
 
-  // Trail alpha depends on the wall clock, so it needs its own frames between
-  // fixes; otherwise the wake only steps once per poll.
-  useEffect(() => {
-    if (!visible.tracks || !liveMode) return;
-    const tick = setInterval(() => setTrackVersion(v => v + 1), 250);
-    return () => clearInterval(tick);
-  }, [visible.tracks, liveMode]);
-
-  // Blink phase is wall-clock based, so it needs redraws between pointer moves.
+  // Blink phase is wall-clock based, so it needs React renders between pointer moves.
   useEffect(() => {
     if (!hoveredAirport) return;
     const tick = setInterval(() => setBlinkTick(v => v + 1), AIRPORT_BLINK_TICK_MS);
     return () => clearInterval(tick);
   }, [hoveredAirport]);
 
-  // Wake behind each aircraft: opaque at the plane, gone 10 s back
+  // deck.gl defers picking to the next redraw, so with a static scene a hover is
+  // only noticed at the next data poll. The canvas keeps drawing while the
+  // pointer is inside it.
   const tracksLayer = useMemo(() => {
     if (!visible.tracks) return null;
-    const trails = getTrails();
+    // Rounding the view keeps the wake rebuild off every intermediate zoom frame;
+    // 400 tracks of up to 120 fixes is not cheap to recompute.
+    const zoom = Math.round(viewState.zoom * 4) / 4;
+    const latitude = Math.round(viewState.latitude * 2) / 2;
+    const trails = getTrails(zoom, latitude);
     if (!trails.length) return null;
     return new PathLayer<Trail>({
       id: 'tracks-layer',
@@ -403,7 +408,7 @@ function App() {
       rounded: true,
       pickable: false
     });
-  }, [visible.tracks, trackVersion]);
+  }, [visible.tracks, trackVersion, viewState.zoom, viewState.latitude]);
 
   // Icon layer for aircraft
   const iconLayer = useMemo(() => {
@@ -507,12 +512,22 @@ function App() {
   }, []);
 
   return (
-    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}
+      onPointerEnter={() => setPointerInside(true)}
+      // A cursor that is already over the map when the page loads never fires an
+      // enter event, which would leave picking without a redraw to run in.
+      onPointerMove={() => setPointerInside(true)}
+      onPointerLeave={() => {
+        setPointerInside(false);
+        setHoveredAirport(null);
+      }}
+    >
       {showCredentialsModal && (
         <CredentialsModal onLoaded={handleCredentialsLoaded} onCachedOnly={handleCachedOnly} />
       )}
 
       <DeckGL
+        _animate={pointerInside}
         initialViewState={INITIAL_VIEW_STATE}
         viewState={viewState}
         onViewStateChange={({ viewState: newViewState }) => {
